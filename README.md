@@ -28,17 +28,6 @@ A production-style DevOps project built on top of Docker's open-source [example 
 
 <img width="860" height="800" alt="architecture voting_app" src="https://github.com/user-attachments/assets/dea53d0d-4394-4a52-890c-0812dbbd0227" />
 
-
-```mermaid
-flowchart LR
-    User([User]) -->|vote| Vote["vote<br/>Python Flask"]
-    Vote -->|push vote| Redis[("Redis")]
-    Redis -->|pop vote| Worker["worker<br/>.NET"]
-    Worker -->|store vote| DB[("PostgreSQL")]
-    DB -->|read totals| Result["result<br/>Node.js"]
-    Result -->|live results| User2([User])
-```
-
 | Service | Language | Purpose | Container port |
 |---|---|---|---|
 | `vote` | Python (Flask + gunicorn) | Web page where users cast a vote | 8000 |
