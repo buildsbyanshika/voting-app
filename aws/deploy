@@ -1,0 +1,33 @@
+# deploy ubuntu server Instance
+aws cloudformation deploy \
+  --template-file template.yaml \
+  --stack-name ubuntu-server \
+  --region ap-southeast-2 \
+  --parameter-overrides KeyName=key_name SSHLocation=<your_ip_address>/32
+
+#check ip address from here : "https://checkip.amazonaws.com/"
+
+# chmod the key.pem file
+chmod 400 key_name.pem
+
+#allow key at my pubilc_id
+ssh -i key_name.pem ubuntu@<public_ipv4_address>
+
+#update apt and install docker.io , docker-compose-v2 , git
+sudo apt update && sudo apt install -y docker.io docker-compose-v2 git
+
+# add the group
+sudo usermod -aG docker ubuntu && newgrp docker 
+
+# clone <voting-app> repo
+git clone -b develop https://github.com/buildsbyanshika/voting-app.git
+
+# upload the docker credentials (from repo env to <here> nano .env)
+
+#upload <voting-app> dockerfile to build
+docker compose up --build
+
+#check the docker list
+docker compose ps
+
+# Go and run the applicatin over <public_ipv4_address:5000> / <public_ipv4_address:5001>

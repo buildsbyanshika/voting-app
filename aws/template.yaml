@@ -1,0 +1,58 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Basic Ubuntu EC2 instance (free tier) with existing key pair and SSH access
+
+Parameters:
+  KeyPairName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Default: key-name
+    Description: Name of an existing EC2 key pair
+
+  SSHLocation:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: CIDR range allowed to SSH (port 22)
+
+  InstanceType:
+    Type: String
+    Default: t3.micro
+    AllowedValues:
+      - t3.micro
+
+  LatestUbuntuAmi:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/22.04/stable/current/amd64/hvm/ebs-gp2/ami-id
+
+Resources:
+  SSHSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Allow SSH access on port 22
+      # No VpcId given -> uses region's default VPC
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SSHLocation
+
+  UbuntuInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref LatestUbuntuAmi
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyPairName
+      SecurityGroupIds:
+        - !GetAtt SSHSecurityGroup.GroupId
+      Tags:
+        - Key: Name
+          Value: ubuntu-free-tier
+
+Outputs:
+  InstanceId:
+    Description: Instance ID
+    Value: !Ref UbuntuInstance
+  PublicIP:
+    Description: Public IP of the instance
+    Value: !GetAtt UbuntuInstance.PublicIp
+  SSHCommand:
+    Description: Command to connect (replace the .pem path with your key file)
+    Value: !Sub ssh -i /path/to/${KeyPairName}.pem ubuntu@${UbuntuInstance.PublicIp}
