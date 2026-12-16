@@ -8,16 +8,16 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write,read
+  contents: read
 
 env:
   AWS_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
   AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
   AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_ACCESS_SECRET_KEY }}
-  VOTE_PORT: "5000"
-  RESULT_PORT: "5001"
-  POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
-  POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+  VOTE_HOST_PORT: "5000"
+  RESULT_HOST_PORT: "5001"
+  VOTE_CONTAINER_PORT: "8000"
+  RESULT_CONTAINER_PORT: "8000"
 
 jobs:
   build:
@@ -42,14 +42,14 @@ jobs:
         with:
           context: ./${{ matrix.service }}
           push: true
-          tags:
+          tags: |
             ${{ steps.ecr.outputs.registry }}/voting-${{ matrix.service }}:${{ github.sha }}
             ${{ steps.ecr.outputs.registry }}/voting-${{ matrix.service }}:latest
   
   deploy:
-    build:
-      runs-on: ubuntu-latest
-      concurrency: deploy-production
+    needs: build
+    runs-on: ubuntu-latest
+    concurrency: deploy-production
     
     steps:
       - uses: actions/checkout@v4
@@ -58,7 +58,7 @@ jobs:
         id: ecrpass
         run: |
           PASSWORD=$(aws ecr get-login-password --region ${{ env.AWS_REGION}})
-          echo "password: $PASSWORD" >> "$GITHUB_OUTPUT"
+          echo "password=$PASSWORD" >> "$GITHUB_OUTPUT"
 
       - name: Pull image from ECR and run containers on EC2
         uses: appleboy/ssh-action@v1
@@ -66,13 +66,18 @@ jobs:
           REGISTRY: ${{ needs.build.outputs.registry }}
           TAG: ${{ github.sha }}
           ECR_PASSWORD: ${{ steps.ecrpass.outputs.password }}
-          VOTE_PORT: ${{ env.VOTE_PORT }}
-          RESULT_PORT: ${{ env.RESULT_PORT }}
+          VOTE_HOST_PORT: ${{ env.VOTE_HOST_PORT }}
+          RESULT_HOST_PORT: ${{ env.RESULT_HOST_PORT }}
+          VOTE_CONTAINER_PORT: ${{ env.VOTE_CONTAINER_PORT }}
+          RESULT_CONTAINER_PORT: ${{ env.RESULT_CONTAINER_PORT }}
+          POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+          POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          envs: REGISTRY, TAG, ECR_PASSWORD, VOTE_PORT, RESULT_PORT
+          envs: REGISTRY, TAG, ECR_PASSWORD, VOTE_PORT, RESULT_PORT, POSTGRES_USER, POSTGRES_PASSWORD
           script: |
             set -e
             echo "$ECR_PASSWORD" | docker login --username AWS --password-stdin "$REGISTRY"
@@ -86,9 +91,13 @@ jobs:
             docker pull "$REGISTRY/voting-worker:$TAG"
 
             # link the backend services (redis , db)
-            docker run -d --name redis --network voting-net --restart unless-stopped redis:alpine
+            docker ps -a --format '{{.Names}}' | grep -qx redis || \
+              docker run -d --name redis --network voting-net --restart unless-stopped redis:alpine
 
-            docker run -d --name db --network voting-net -e POSTGRES_USER="$POSTGRES_USER" -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" -v db-data:/var/lib/postgresql/data --restart unless-stopped postgres:15-alpine
+            docker ps -a --format '{{.Names}}' | grep -qx db || \
+              docker run -d --name db --network voting-net --restart unless-stopped \
+                -e POSTGRES_USER="$POSTGRES_USER" -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" \
+                -v db-data:/var/lib/postgresql/data postgres:15-alpine
 
             docker start redis db >/dev/null 2>&1 || true
             sleep 10
@@ -96,11 +105,11 @@ jobs:
             # run the container (replace the old container with new)
             docker rm -f vote result worker >/dev/null 2>&1 || true
 
-            docker run -d --name vote --network voting-net -p 5000:"$VOTE_PORT" "$REGISTRY/voting-vote:$TAG" --restart unless-stopped
+            docker run -d --name vote --network voting-net --restart unless-stopped -p "$VOTE_HOST_PORT:$VOTE_CONTAINER_PORT" "$REGISTRY/voting-vote:$TAG" 
 
-            docker run -d --name result --network voting-net -p 5001:"$RESULT_PORT" "$REGISTRY/voting-result:$TAG" --restart unless-stopped
+            docker run -d --name result --network voting-net --restart unless-stopped -p "$RESULT_HOST_PORT:$RESULT_CONTAINER_PORT" "$REGISTRY/voting-result:$TAG" 
 
-            docker run -d --name worker --network voting-net "$REGISTRY/voting-worker:$TAG" --restart unless-stopped
+            docker run -d --name worker --network voting-net --restart unless-stopped "$REGISTRY/voting-worker:$TAG" 
 
             # clean up the dangling images
             docker image prune -f
