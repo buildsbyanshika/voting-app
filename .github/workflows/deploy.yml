@@ -1,0 +1,119 @@
+name: Deploy voting-app on aws
+
+on:
+  push:
+    branches:
+      - develop
+    
+    workflow_dispatch:
+
+permissions:
+  contents: write,read
+
+env:
+  AWS_REGION: ${{ secrets.AWS_DEFAULT_REGION }}
+  AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+  AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_ACCESS_SECRET_KEY }}
+  VOTE_PORT: "5000"
+  RESULT_PORT: "5001"
+  POSTGRES_USER: ${{ secrets.POSTGRES_USER }}
+  POSTGRES_PASSWORD: ${{ secrets.POSTGRES_PASSWORD }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      registry: ${{ steps.ecr.outputs.registry }}
+    strategy:
+      matrix:
+        service: [vote, result, worker]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Login into Amazon ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build and push ${{matrix.service}} to ECR
+        uses: docker/build-push-action@v6
+        with:
+          context: ./${{ matrix.service }}
+          push: true
+          tags:
+            ${{ steps.ecr.outputs.registry }}/voting-${{ matrix.service }}:${{ github.sha }}
+            ${{ steps.ecr.outputs.registry }}/voting-${{ matrix.service }}:latest
+  
+  deploy:
+    build:
+      runs-on: ubuntu-latest
+      concurrency: deploy-production
+    
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Get ECR login password
+        id: ecrpass
+        run: |
+          PASSWORD=$(aws ecr get-login-password --region ${{ env.AWS_REGION}})
+          echo "password: $PASSWORD" >> "$GITHUB_OUTPUT"
+
+      - name: Pull image from ECR and run containers on EC2
+        uses: appleboy/ssh-action@v1
+        env:
+          REGISTRY: ${{ needs.build.outputs.registry }}
+          TAG: ${{ github.sha }}
+          ECR_PASSWORD: ${{ steps.ecrpass.outputs.password }}
+          VOTE_PORT: ${{ env.VOTE_PORT }}
+          RESULT_PORT: ${{ env.RESULT_PORT }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          envs: REGISTRY, TAG, ECR_PASSWORD, VOTE_PORT, RESULT_PORT
+          script: |
+            set -e
+            echo "$ECR_PASSWORD" | docker login --username AWS --password-stdin "$REGISTRY"
+
+            # Create a network
+            docker network inspect voting-net >/dev/null 2>&1 || docker network create voting-net
+            
+            # Pull images
+            docker pull "$REGISTRY/voting-vote:$TAG"
+            docker pull "$REGISTRY/voting-result:$TAG"
+            docker pull "$REGISTRY/voting-worker:$TAG"
+
+            # link the backend services (redis , db)
+            docker run -d --name redis --network voting-net --restart unless-stopped redis:alpine
+
+            docker run -d --name db --network voting-net -e POSTGRES_USER="$POSTGRES_USER" -e POSTGRES_PASSWORD="$POSTGRES_PASSWORD" -v db-data:/var/lib/postgresql/data --restart unless-stopped postgres:15-alpine
+
+            docker start redis db >/dev/null 2>&1 || true
+            sleep 10
+
+            # run the container (replace the old container with new)
+            docker rm -f vote result worker >/dev/null 2>&1 || true
+
+            docker run -d --name vote --network voting-net -p 5000:"$VOTE_PORT" "$REGISTRY/voting-vote:$TAG" --restart unless-stopped
+
+            docker run -d --name result --network voting-net -p 5001:"$RESULT_PORT" "$REGISTRY/voting-result:$TAG" --restart unless-stopped
+
+            docker run -d --name worker --network voting-net "$REGISTRY/voting-worker:$TAG" --restart unless-stopped
+
+            # clean up the dangling images
+            docker image prune -f
+
+            # list the running containers
+            docker ps
+
+      - name: Health check 
+        run: |
+          for i in $(seq 1 12); do
+            if curl -fsS "http://${{ secrets.EC2_HOST }}:5000" > /dev/null; then
+              echo "Vote app is up"; exit 0
+            fi
+            echo "Waiting for app... ($i/12)"; sleep 10
+          done
+          echo "App did not respond in time"; exit 1
