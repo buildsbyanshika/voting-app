@@ -54,16 +54,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Get ECR login password
+      - name: Get ECR login password and registry
         id: ecrpass
         run: |
-          PASSWORD=$(aws ecr get-login-password --region ${{ env.AWS_REGION }})
+          ACCOUNT_ID=$(aws sts get-caller-identity --query Account --output text)
+          REGISTRY="${ACCOUNT_ID}.dkr.ecr.${AWS_REGION}.amazonaws.com"
+          PASSWORD=$(aws ecr get-login-password --region "$AWS_REGION")
+          echo "::add-mask::$PASSWORD"
+          echo "registry=$REGISTRY" >> "$GITHUB_OUTPUT"
           echo "password=$PASSWORD" >> "$GITHUB_OUTPUT"
 
       - name: Pull image from ECR and run containers on EC2
         uses: appleboy/ssh-action@v1
         env:
-          REGISTRY: ${{ needs.build.outputs.registry }}
+          REGISTRY: ${{ steps.ecrpass.outputs.registry }}
           TAG: ${{ github.sha }}
           ECR_PASSWORD: ${{ steps.ecrpass.outputs.password }}
           VOTE_HOST_PORT: ${{ env.VOTE_HOST_PORT }}
@@ -77,9 +81,11 @@ jobs:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          envs: REGISTRY, TAG, ECR_PASSWORD, VOTE_PORT, RESULT_PORT, POSTGRES_USER, POSTGRES_PASSWORD
+          envs: REGISTRY, TAG, ECR_PASSWORD, VOTE_HOST_PORT, RESULT_HOST_PORT, VOTE_CONTAINER_PORT, RESULT_CONTAINER_PORT, POSTGRES_USER, POSTGRES_PASSWORD
           script: |
             set -e
+            [ -n "$REGISTRY" ] || { echo "REGISTRY is empty"; exit 1; }
+            [ -n "$ECR_PASSWORD" ] || { echo "ECR_PASSWORD is empty"; exit 1; }
             echo "$ECR_PASSWORD" | docker login --username AWS --password-stdin "$REGISTRY"
 
             # Create a network
