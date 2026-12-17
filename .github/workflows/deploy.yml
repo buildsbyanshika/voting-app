@@ -57,7 +57,7 @@ jobs:
       - name: Get ECR login password
         id: ecrpass
         run: |
-          PASSWORD=$(aws ecr get-login-password --region ${{ env.AWS_REGION}})
+          PASSWORD=$(aws ecr get-login-password --region ${{ env.AWS_REGION }})
           echo "password=$PASSWORD" >> "$GITHUB_OUTPUT"
 
       - name: Pull image from ECR and run containers on EC2
